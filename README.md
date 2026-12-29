@@ -1,4 +1,4 @@
-# Armor（装甲 · JennieCN Fork）
+# 超级无敌大扫刚雷霆破甲（JennieCN 版）
 
 基于上游 [hg552/magpie-armor](https://github.com/hg552/magpie-armor)（`v0.3.57` / `408faaa`）维护的优化分支，已提交上游 [PR #21](https://github.com/hg552/magpie-armor/pull/21)。
 
