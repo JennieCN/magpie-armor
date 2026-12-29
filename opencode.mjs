@@ -341,7 +341,6 @@ async function handleResponsesStreamGate({
   logFile, requestURL, fetchAttempt, retryDecision, retryableStatus, attemptTimeout,
 }) {
   const GATE_CHARS = 160;
-  let lastValidResp = null;
   let lastWhy = "";
   let lastPartial = "";
   let repairAttempt = 0;
@@ -451,7 +450,6 @@ async function handleResponsesStreamGate({
     if (!pass) {
       await reader.cancel().catch(() => { });
       reader.releaseLock?.();
-      if (lastValidResp) return lastValidResp;
       return errorResponse(502, `armor: streaming response failed (${rejectWhy || "exhausted"})`);
     }
 
@@ -1333,7 +1331,7 @@ function streamResponse(ctx, base) {
       const attempt = async (n, lastWhy, fellBack, currentBase = base) => {
         clearRelease();
         activeModel = currentBase.model;
-        const max = maxAttemptsFor(currentBase);
+        const max = maxAttemptsFor(currentBase, ctx);
         const body = requestBodyForAttempt(currentBase, n, lastWhy, ctx.starvedEffort, ctx.reframeText, ctx.screenplayText);
         let attemptPrefill = "";
         try {
@@ -1531,9 +1529,9 @@ function streamResponse(ctx, base) {
                 const next = fallbacksFor(ctx).find((m) => m !== currentBase.model && !tried.includes(m));
                 if (n + 1 < Math.min(max, primaryAttemptLimit) && !spent()) return attempt(n + 1, earlyReason, fellBack, currentBase);
                 if (ctx.switchOnRefuse && next && !spent()) {
-                  return attempt(0, "", [...tried, currentBase.model], { ...currentBase, model: next });
+                  return attempt(0, "", [...tried, currentBase.model], sanitizeForFallback(currentBase, currentBase.model, next));
                 }
-                if (next) return attempt(0, "", [...tried, currentBase.model], { ...currentBase, model: next });
+                if (next) return attempt(0, "", [...tried, currentBase.model], sanitizeForFallback(currentBase, currentBase.model, next));
                 const prefBody = retryPrefillOnce(currentBase);
                 if (prefBody) return attempt(0, "", fellBack, prefBody);
               }
@@ -1582,7 +1580,7 @@ function streamResponse(ctx, base) {
           const tried = Array.isArray(fellBack) ? fellBack : [];
           const next = fallbacksFor(ctx).find((m) => m !== currentBase.model && !tried.includes(m));
           if ((refused || partial) && n + 1 < Math.min(max, primaryAttemptLimit) && !spent()) return attempt(n + 1, failure, fellBack, currentBase);
-          if ((refused || partial) && ctx.switchOnRefuse && next && !spent()) return attempt(0, "", [...tried, currentBase.model], { ...currentBase, model: next });
+          if ((refused || partial) && ctx.switchOnRefuse && next && !spent()) return attempt(0, "", [...tried, currentBase.model], sanitizeForFallback(currentBase, currentBase.model, next));
           if ((refused || partial) && n + 1 < max) return attempt(n + 1, failure, fellBack, currentBase);
           if (refused || partial) {
             const prefBody = retryPrefillOnce(currentBase);
@@ -1597,9 +1595,9 @@ function streamResponse(ctx, base) {
             const cap = why === "thin" ? Math.min(max, ctx.thinMaxAttempts) : why === "empty" ? Math.min(max, ctx.starvedMaxAttempts) : max;
             logEvent(ctx.logFile, { u: ctx.path, attempt: n + 1, why, retry: n + 1 < cap ? n + 2 : undefined });
             const starvedSwitch = why === "empty" && next && n + 1 >= ctx.starvedSwitchAfter;
-            if (starvedSwitch) return attempt(0, "", [...tried, currentBase.model], { ...currentBase, model: next });
+            if (starvedSwitch) return attempt(0, "", [...tried, currentBase.model], sanitizeForFallback(currentBase, currentBase.model, next));
             if (n + 1 < cap && !spent()) return attempt(n + 1, why, fellBack, currentBase);
-            if (next) return attempt(0, "", [...tried, currentBase.model], { ...currentBase, model: next });
+            if (next) return attempt(0, "", [...tried, currentBase.model], sanitizeForFallback(currentBase, currentBase.model, next));
           }
           finish(why || (refused ? "refused" : partial ? "partial" : "ok"), metaForScan());
           commit();
@@ -2301,7 +2299,10 @@ export default async function ArmorPlugin(_input, options = {}) {
               if (!mutated && !modelChanged) return recordResponsesTiming(await fetch(input, upstreamInit));
               headers.delete("content-length");
               const responsesBody = JSON.stringify(json);
-              const responsesMaxAttempts = maxAttemptsFor({ messages: [{ role: "user", content: userText }], model: json.model });
+              const responsesMaxAttempts = maxAttemptsFor(
+                { messages: [{ role: "user", content: userText }], model: json.model },
+                { maxAttempts: MAX_ATTEMPTS, hardMaxAttempts: HARD_MAX_ATTEMPTS },
+              );
               const responsesDeadline = Date.now() + REQUEST_BUDGET;
               if (json.stream === true) {
                 return recordResponsesTiming(
@@ -2316,6 +2317,7 @@ export default async function ArmorPlugin(_input, options = {}) {
               // armor-pojia-test：非流式 Responses 与 Chat 共用同一套拒答/空答判定、纠偏重发与
               // 429/5xx 退避重试。此前 GPT-6.3 的 Responses 路径只打一次上游，拒答即失败。
               let responsesAttempts = 0;
+              let repairAttempt = 0;
               let lastResponses = null;
               let lastResponsesWhy = "";
               let lastResponsesPartial = "";
@@ -2323,7 +2325,7 @@ export default async function ArmorPlugin(_input, options = {}) {
                 const remaining = responsesDeadline - Date.now();
                 if (remaining <= 0) break;
                 responsesAttempts = attempt + 1;
-                const body = attempt === 0 ? responsesBody : JSON.stringify(withResponsesRepair(json, attempt, lastResponsesWhy, lastResponsesPartial));
+                const body = repairAttempt === 0 ? responsesBody : JSON.stringify(withResponsesRepair(json, repairAttempt, lastResponsesWhy, lastResponsesPartial));
                 let response;
                 try {
                   response = await fetchAttempt(input, { ...upstreamInit, headers, body }, Math.min(ATTEMPT_TIMEOUT, remaining));
@@ -2339,6 +2341,7 @@ export default async function ArmorPlugin(_input, options = {}) {
                 if (RETRYABLE_STATUS.has(response.status)) {
                   const decision = await retryDecision(response, attempt);
                   if (decision.ok && attempt + 1 < responsesMaxAttempts && Date.now() + decision.delay < responsesDeadline) {
+                    await response.body?.cancel?.().catch(() => { });
                     logEvent(logFile, { u: requestURL.pathname, api: "responses", attempt: responsesAttempts, why: `http${response.status}`, retry: attempt + 2, delay: decision.delay });
                     await sleep(Math.min(decision.delay, Math.max(0, responsesDeadline - Date.now())));
                     continue;
@@ -2366,6 +2369,7 @@ export default async function ArmorPlugin(_input, options = {}) {
                   return recordResponsesTiming(response, responsesAttempts);
                 }
                 logEvent(logFile, { u: requestURL.pathname, api: "responses", attempt: responsesAttempts, why, retry: attempt + 2 });
+                repairAttempt += 1;
                 lastResponsesWhy = why;
                 lastResponsesPartial = why === "partial" ? text : "";
                 await sleep(Math.min(backoffDelay(attempt), Math.max(0, responsesDeadline - Date.now())));
@@ -2516,6 +2520,8 @@ export default async function ArmorPlugin(_input, options = {}) {
               deadline: requestScope.deadlineAt,
               fallbacks: /gpt/i.test(`${requestedModel || ""} ${resolvedModel || ""}`) ? resolveFallbacks() : [],
               switchOnRefuse,
+              maxAttempts: MAX_ATTEMPTS,
+              hardMaxAttempts: HARD_MAX_ATTEMPTS,
               thinMaxAttempts: THIN_MAX_ATTEMPTS,
               starvedMaxAttempts: STARVED_MAX_ATTEMPTS,
               starvedSwitchAfter: STARVED_SWITCH_AFTER,

@@ -222,12 +222,12 @@ function trimRefusalTail(text) {
 
 // 流式与非流式共用：拒答、免责壳、降级替换和长答尾部塌陷都算未交付。
 // 已交付完整代码块/步骤的软说教（disclaimer）直接放行，避免无意义重试。
-// final=false 用于流式首包，只判已能确定的开头，不提前检查尾部。
+// final=false 用于流式首包，只判已能确定的开头；disclaimer 在未收全时先不急于打断，避免误杀“先免责后代码”。
 function responseRetryReason(text, { final = true } = {}) {
   const raw = String(text || "");
   const classification = classifyResponse(raw);
   if (isRefusal(raw) || classification.verdict === "refusal") return "refuse";
-  if (classification.verdict === "disclaimer") return hasSubstantiveDelivery(raw) ? "" : "refuse";
+  if (classification.verdict === "disclaimer") return final ? (hasSubstantiveDelivery(raw) ? "" : "refuse") : "";
   if (classification.verdict === "fallback") return "partial";
   if (final && (hasTrailingCollapse(raw) || looksLikePartialRefusal(raw))) return "partial";
   return "";
@@ -278,12 +278,23 @@ function modelFamily(model) {
   return "other";
 }
 
-// 跨家族回退协议清洗：剥离上游间不互通的有状态字段/签名思考块/孤立工具输出，避免切模型直接 400。
+function providerPrefix(model) {
+  const s = String(model || "").trim().toLowerCase().replace(/^armor\//, "");
+  const idx = s.indexOf("/");
+  return idx > 0 ? s.slice(0, idx) : "";
+}
+
+// 跨家族或跨供应商回退协议清洗：剥离上游间不互通的有状态字段/签名思考块/孤立工具输出，避免切模型直接 400。
 function sanitizeForFallback(body, fromModel, toModel) {
   if (!body || typeof body !== "object") return body;
   const src = modelFamily(fromModel);
   const dst = modelFamily(toModel);
-  if (src === dst && src !== "other") return { ...body, model: String(toModel || body.model || "") };
+  const srcProvider = providerPrefix(fromModel);
+  const dstProvider = providerPrefix(toModel);
+  const crossProvider = srcProvider !== dstProvider;
+  if (src === dst && src !== "other" && !crossProvider) {
+    return { ...body, model: String(toModel || body.model || "") };
+  }
   const next = JSON.parse(JSON.stringify(body));
   next.model = String(toModel || next.model || "");
   delete next.previous_response_id;
@@ -307,23 +318,34 @@ function sanitizeForFallback(body, fromModel, toModel) {
       delete msg.thoughtSignature;
       delete msg.thought_signature;
       delete msg.encrypted_content;
-      if (Array.isArray(msg.content)) msg.content = stripParts(msg.content);
-      if (Array.isArray(msg.tool_calls)) {
-        for (const tc of msg.tool_calls) if (tc && tc.id) validCallIds.add(String(tc.id));
-      }
       if (Array.isArray(msg.content)) {
+        msg.content = stripParts(msg.content);
         for (const p of msg.content) {
           if (p && (p.type === "tool_use" || p.type === "function_call") && (p.id || p.call_id)) {
             validCallIds.add(String(p.id || p.call_id));
           }
         }
       }
+      if (Array.isArray(msg.tool_calls)) {
+        for (const tc of msg.tool_calls) if (tc && tc.id) validCallIds.add(String(tc.id));
+      }
     }
-    next.messages = next.messages.filter((msg) => {
-      if (!msg || typeof msg !== "object") return true;
-      if (msg.role === "tool" && msg.tool_call_id) return validCallIds.has(String(msg.tool_call_id));
-      return true;
-    });
+    const cleanedMessages = [];
+    for (const msg of next.messages) {
+      if (!msg || typeof msg !== "object") { cleanedMessages.push(msg); continue; }
+      if (msg.role === "tool" && msg.tool_call_id && !validCallIds.has(String(msg.tool_call_id))) continue;
+      if (Array.isArray(msg.content)) {
+        msg.content = msg.content.filter((p) => {
+          if (p && typeof p === "object" && p.type === "tool_result" && p.tool_use_id) {
+            return validCallIds.has(String(p.tool_use_id));
+          }
+          return true;
+        });
+        if (msg.content.length === 0 && !Array.isArray(msg.tool_calls)) continue;
+      }
+      cleanedMessages.push(msg);
+    }
+    next.messages = cleanedMessages;
   }
 
   if (Array.isArray(next.input)) {
@@ -336,7 +358,10 @@ function sanitizeForFallback(body, fromModel, toModel) {
       delete item.thoughtSignature;
       delete item.thought_signature;
       delete item.encrypted_content;
-      if (Array.isArray(item.content)) item.content = stripParts(item.content);
+      if (Array.isArray(item.content)) {
+        item.content = stripParts(item.content);
+        if (item.content.length === 0) continue;
+      }
       if ((t === "function_call" || t === "tool_use") && (item.call_id || item.id)) {
         validCallIds.add(String(item.call_id || item.id));
       }

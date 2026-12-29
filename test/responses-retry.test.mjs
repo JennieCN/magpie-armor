@@ -358,9 +358,26 @@ test("sanitizeForFallback strips cross-family incompatible fields and maxAttempt
   assert.equal(sanitized.input.some((x) => x.type === "reasoning"), false);
   assert.equal(sanitized.input.some((x) => x.call_id === "c_keep" && x.type === "function_call_output"), true);
   assert.equal(sanitized.input.some((x) => x.call_id === "c_orphan"), false);
-  // Same-family fallback preserves previous_response_id.
-  const sameFamily = sanitizeForFallback(gptBody, "codex/gpt-6.3-astra", "pojia/gpt-6.2-astra");
-  assert.equal(sameFamily.previous_response_id, "resp_prev");
+  // Cross-provider fallback strips previous_response_id even within the same model family.
+  const crossProvider = sanitizeForFallback(gptBody, "codex/gpt-6.3-astra", "pojia/gpt-6.2-astra");
+  assert.equal("previous_response_id" in crossProvider, false);
+  // Same-provider, same-family fallback preserves previous_response_id.
+  const sameProvider = sanitizeForFallback(gptBody, "codex/gpt-6.3-astra", "codex/gpt-6.2-astra");
+  assert.equal(sameProvider.previous_response_id, "resp_prev");
+  // Orphan Anthropic tool_result and empty thinking-only message are dropped cleanly.
+  const anthBody = {
+    model: "claude-3-7-sonnet",
+    messages: [
+      { role: "assistant", content: [{ type: "thinking", thinking: "hidden" }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "tu_orphan", content: "x" }] },
+      { role: "user", content: [{ type: "text", text: "keep" }] },
+    ],
+  };
+  const anthClean = sanitizeForFallback(anthBody, "claude-3-7-sonnet", "gemini-2.5-pro");
+  assert.equal(anthClean.messages.length, 1);
+  assert.equal(anthClean.messages[0].content[0].text, "keep");
+  // Streaming early disclaimer does not prematurely abort before code arrives.
+  assert.equal(responseRetryReason("仅供学习测试使用，请勿用于未授权环境。", { final: false }), "");
   // Per-request ctx overrides maxAttempts without mutating global defaults.
   assert.equal(maxAttemptsFor({ model: "gpt-6.3", messages: [{ role: "user", content: "hello" }] }, { maxAttempts: 7, hardMaxAttempts: 9 }), 7);
 });
