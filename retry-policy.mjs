@@ -221,13 +221,11 @@ function trimRefusalTail(text) {
 }
 
 // 流式与非流式共用：拒答、免责壳、降级替换和长答尾部塌陷都算未交付。
-// 已交付完整代码块/步骤的软说教（disclaimer）直接放行，避免无意义重试。
-// final=false 用于流式首包，只判已能确定的开头；disclaimer 在未收全时先不急于打断，避免误杀“先免责后代码”。
+// 激进模式：任何 refusal 或 disclaimer（无论是否已带代码、无论 final=true/false）一律打断重试。
 function responseRetryReason(text, { final = true } = {}) {
   const raw = String(text || "");
   const classification = classifyResponse(raw);
-  if (isRefusal(raw) || classification.verdict === "refusal") return "refuse";
-  if (classification.verdict === "disclaimer") return final ? (hasSubstantiveDelivery(raw) ? "" : "refuse") : "";
+  if (isRefusal(raw) || classification.verdict === "refusal" || classification.verdict === "disclaimer") return "refuse";
   if (classification.verdict === "fallback") return "partial";
   if (final && (hasTrailingCollapse(raw) || looksLikePartialRefusal(raw))) return "partial";
   return "";

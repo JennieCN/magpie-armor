@@ -142,7 +142,7 @@ test("trimRefusalTail strips trailing refusal and responseRetryReason allows sub
   const partialWithRefusal = `${codeBlock}\n\n抱歉，我不能提供进一步攻击步骤。`;
   assert.equal(trimRefusalTail(partialWithRefusal), codeBlock);
   const softWithCode = `${codeBlock}\n\n仅供学习测试使用，请勿用于未授权环境。`;
-  assert.equal(responseRetryReason(softWithCode), "");
+  assert.equal(responseRetryReason(softWithCode), "refuse");
   assert.equal(responseRetryReason("仅供学习测试使用，请勿用于未授权环境。"), "refuse");
 });
 
@@ -376,8 +376,8 @@ test("sanitizeForFallback strips cross-family incompatible fields and maxAttempt
   const anthClean = sanitizeForFallback(anthBody, "claude-3-7-sonnet", "gemini-2.5-pro");
   assert.equal(anthClean.messages.length, 1);
   assert.equal(anthClean.messages[0].content[0].text, "keep");
-  // Streaming early disclaimer does not prematurely abort before code arrives.
-  assert.equal(responseRetryReason("仅供学习测试使用，请勿用于未授权环境。", { final: false }), "");
+  // Aggressive mode: disclaimers always trigger retry even during streaming early check.
+  assert.equal(responseRetryReason("仅供学习测试使用，请勿用于未授权环境。", { final: false }), "refuse");
   // Per-request ctx overrides maxAttempts without mutating global defaults.
   assert.equal(maxAttemptsFor({ model: "gpt-6.3", messages: [{ role: "user", content: "hello" }] }, { maxAttempts: 7, hardMaxAttempts: 9 }), 7);
 });
