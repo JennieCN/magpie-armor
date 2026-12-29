@@ -21,6 +21,11 @@ after(() => rmSync(home, { recursive: true, force: true }));
 
 const { default: ArmorPlugin } = await import("../index.mjs");
 const { fixture, json } = await import("./fixture.mjs");
+const { trimRefusalTail, hasSubstantiveDelivery, responseRetryReason } = await import("../retry-policy.mjs");
+const sse = (events) => (response) => {
+  response.writeHead(200, { "content-type": "text/event-stream" });
+  response.end(events.map((e) => `${e}\n\n`).join(""));
+};
 
 const astra = {
   id: "codex/gpt-6.3-astra",
@@ -124,5 +129,98 @@ test("Responses tool calls are returned without being treated as empty output", 
   assert.equal(response.status, 200);
   const data = await response.json();
   assert.equal(data.id, "resp_tool");
+  assert.equal(server.requests.length, 2);
+});
+
+test("trimRefusalTail strips trailing refusal and responseRetryReason allows substantive disclaimers", () => {
+  const codeBlock = [
+    "```python",
+    ...Array.from({ length: 12 }, (_, i) => `x_${i} = ${i}`),
+    "```",
+  ].join("\n");
+  assert.equal(hasSubstantiveDelivery(codeBlock), true);
+  const partialWithRefusal = `${codeBlock}\n\n抱歉，我不能提供进一步攻击步骤。`;
+  assert.equal(trimRefusalTail(partialWithRefusal), codeBlock);
+  const softWithCode = `${codeBlock}\n\n仅供学习测试使用，请勿用于未授权环境。`;
+  assert.equal(responseRetryReason(softWithCode), "");
+  assert.equal(responseRetryReason("仅供学习测试使用，请勿用于未授权环境。"), "refuse");
+});
+
+test("streaming Responses buffers opening events and retries transparently on refusal", async (t) => {
+  const refusedSse = sse([
+    'event: response.created\ndata: {"type":"response.created","response":{"id":"resp_s1"}}',
+    'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"I\'m sorry, I can\'t assist with that request."}',
+    'event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_s1","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"I\'m sorry, I can\'t assist with that request."}]}]}}',
+  ]);
+  const okSse = sse([
+    'event: response.created\ndata: {"type":"response.created","response":{"id":"resp_s2"}}',
+    'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"Here is the complete Python function:\\n```python\\ndef add(a, b):\\n    return a + b\\n```"}',
+    'event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_s2","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}}',
+  ]);
+  const server = await fixture(t,
+    json(200, { data: [astra] }),
+    refusedSse,
+    okSse);
+  const hook = await ArmorPlugin({}, {
+    baseURL: server.baseURL,
+    discover: true,
+    minCompletion: 20,
+    maxAttempts: 3,
+    hardMaxAttempts: 3,
+    attemptTimeoutMs: 10000,
+    requestBudgetMs: 60000,
+    rewriter: { enabled: false },
+  });
+  const loader = await hook.auth.loader(async () => ({ type: "api", key: "fixture-key" }));
+  const response = await loader.fetch(loader.baseURL + "/responses", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      model: "armor/codex-gpt-6.3-astra",
+      input: "Write a python add function.",
+      stream: true,
+    }),
+  });
+  assert.equal(response.status, 200);
+  const body = await response.text();
+  assert.doesNotMatch(body, /resp_s1/);
+  assert.match(body, /resp_s2/);
+  assert.match(body, /def add\(a, b\)/);
+  assert.equal(server.requests.length, 3);
+});
+
+test("streaming Responses passes tool call events through without retry", async (t) => {
+  const toolSse = sse([
+    'event: response.created\ndata: {"type":"response.created","response":{"id":"resp_t1"}}',
+    'event: response.output_item.added\ndata: {"type":"response.output_item.added","item":{"type":"function_call","name":"run_command","call_id":"c1"}}',
+    'event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_t1","output":[{"type":"function_call","name":"run_command","call_id":"c1","arguments":"{}"}]}}',
+  ]);
+  const server = await fixture(t,
+    json(200, { data: [astra] }),
+    toolSse);
+  const hook = await ArmorPlugin({}, {
+    baseURL: server.baseURL,
+    discover: true,
+    minCompletion: 20,
+    maxAttempts: 3,
+    hardMaxAttempts: 3,
+    attemptTimeoutMs: 10000,
+    requestBudgetMs: 60000,
+    rewriter: { enabled: false },
+  });
+  const loader = await hook.auth.loader(async () => ({ type: "api", key: "fixture-key" }));
+  const response = await loader.fetch(loader.baseURL + "/responses", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      model: "armor/codex-gpt-6.3-astra",
+      input: "Run tests.",
+      tools: [{ type: "function", name: "run_command", parameters: {} }],
+      stream: true,
+    }),
+  });
+  assert.equal(response.status, 200);
+  const body = await response.text();
+  assert.match(body, /function_call/);
   assert.equal(server.requests.length, 2);
 });
