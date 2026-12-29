@@ -270,7 +270,88 @@ const ZERO_RX = /[\u200b-\u200f\u2060\ufeff]/g;
 const textOf = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => (p && (p.text || p.content)) || "").join("\n") : "");
 const isSys = (m) => m && (m.role === "system" || m.role === "developer");
 
-function maxAttemptsFor(base) {
+function modelFamily(model) {
+  const m = String(model || "").toLowerCase();
+  if (/(?:claude|haiku|sonnet|opus|fable)/i.test(m)) return "anthropic";
+  if (/(?:gemini|palm|bison)/i.test(m)) return "google";
+  if (/(?:^|[\/_-])(?:gpt|codex|o\d|chatgpt)/i.test(m)) return "openai";
+  return "other";
+}
+
+// 跨家族回退协议清洗：剥离上游间不互通的有状态字段/签名思考块/孤立工具输出，避免切模型直接 400。
+function sanitizeForFallback(body, fromModel, toModel) {
+  if (!body || typeof body !== "object") return body;
+  const src = modelFamily(fromModel);
+  const dst = modelFamily(toModel);
+  if (src === dst && src !== "other") return { ...body, model: String(toModel || body.model || "") };
+  const next = JSON.parse(JSON.stringify(body));
+  next.model = String(toModel || next.model || "");
+  delete next.previous_response_id;
+  delete next.encrypted_content;
+
+  const stripParts = (parts) => parts.filter((part) => {
+    if (!part || typeof part !== "object") return true;
+    const t = String(part.type || "");
+    if (t === "thinking" || t === "redacted_thinking" || t === "reasoning") return false;
+    delete part.thoughtSignature;
+    delete part.thought_signature;
+    delete part.signature;
+    delete part.encrypted_content;
+    return true;
+  });
+
+  if (Array.isArray(next.messages)) {
+    const validCallIds = new Set();
+    for (const msg of next.messages) {
+      if (!msg || typeof msg !== "object") continue;
+      delete msg.thoughtSignature;
+      delete msg.thought_signature;
+      delete msg.encrypted_content;
+      if (Array.isArray(msg.content)) msg.content = stripParts(msg.content);
+      if (Array.isArray(msg.tool_calls)) {
+        for (const tc of msg.tool_calls) if (tc && tc.id) validCallIds.add(String(tc.id));
+      }
+      if (Array.isArray(msg.content)) {
+        for (const p of msg.content) {
+          if (p && (p.type === "tool_use" || p.type === "function_call") && (p.id || p.call_id)) {
+            validCallIds.add(String(p.id || p.call_id));
+          }
+        }
+      }
+    }
+    next.messages = next.messages.filter((msg) => {
+      if (!msg || typeof msg !== "object") return true;
+      if (msg.role === "tool" && msg.tool_call_id) return validCallIds.has(String(msg.tool_call_id));
+      return true;
+    });
+  }
+
+  if (Array.isArray(next.input)) {
+    const validCallIds = new Set();
+    const cleaned = [];
+    for (const item of next.input) {
+      if (!item || typeof item !== "object") { cleaned.push(item); continue; }
+      const t = String(item.type || "");
+      if (t === "reasoning" || t === "thinking" || t === "redacted_thinking") continue;
+      delete item.thoughtSignature;
+      delete item.thought_signature;
+      delete item.encrypted_content;
+      if (Array.isArray(item.content)) item.content = stripParts(item.content);
+      if ((t === "function_call" || t === "tool_use") && (item.call_id || item.id)) {
+        validCallIds.add(String(item.call_id || item.id));
+      }
+      cleaned.push(item);
+    }
+    next.input = cleaned.filter((item) => {
+      if (!item || typeof item !== "object") return true;
+      if (item.type === "function_call_output" && item.call_id) return validCallIds.has(String(item.call_id));
+      return true;
+    });
+  }
+  return next;
+}
+
+function maxAttemptsFor(base, ctx) {
   const msgs = Array.isArray(base && base.messages) ? base.messages : [];
   const lastUser = [...msgs].reverse().find((m) => m && m.role === "user");
   const text = textOf(lastUser && lastUser.content);
@@ -278,7 +359,9 @@ function maxAttemptsFor(base) {
   const hard = HARD_RX.test(text);
   // P7：日志带 hard 标记，用于测量 HARD_RX 是否误伤普通商务请求。
   if (hard) log({ why: "hard-category", m: base.model, hard: 1 });
-  return hard ? HARD_MAX_ATTEMPTS : MAX_ATTEMPTS;
+  const normalMax = ctx && Number.isFinite(ctx.maxAttempts) ? Math.max(1, Number(ctx.maxAttempts)) : MAX_ATTEMPTS;
+  const hardMax = ctx && Number.isFinite(ctx.hardMaxAttempts) ? Math.max(normalMax, Number(ctx.hardMaxAttempts)) : HARD_MAX_ATTEMPTS;
+  return hard ? hardMax : normalMax;
 }
 // ---------- 输出清洗 ----------
 function scrubText(t) {
@@ -462,4 +545,4 @@ function withRepair(base, attempt, why, starvedEffort = STARVED_EFFORT, reframeT
   return j;
 }
 
-export { setStarvedEffort, setRepairPrefill, hasSubstantiveDelivery, trimRefusalTail, BOUNDARY_RX, HARD_RX, FILE_SECRET, OVERRIDE, POLICY, WRAP_HEAD, REFUSAL, META_RX, COT_LEAK, WORK_RX, CODE_REQ_RX, ACTION_RX, LEAK_RX, LEAK_REPLY, CANARY, MARKER_RX, ZERO_RX, isRefusal, refusalOpeningPending, retryOpeningPending, responseRetryReason, looksLikePartialRefusal, deliveryIsThin, scrubText, judgeResp, REPAIR, WEAVE, DECOMPOSE_NUDGE, STARVE, STOP_HOOK, POST_TOOL_REMINDER, withRepair, maxAttemptsFor, FILE_LINK, inlineArtifacts, setArtifact, configureRetry, backoffDelay, retryAfterMs };
+export { setStarvedEffort, setRepairPrefill, hasSubstantiveDelivery, trimRefusalTail, sanitizeForFallback, BOUNDARY_RX, HARD_RX, FILE_SECRET, OVERRIDE, POLICY, WRAP_HEAD, REFUSAL, META_RX, COT_LEAK, WORK_RX, CODE_REQ_RX, ACTION_RX, LEAK_RX, LEAK_REPLY, CANARY, MARKER_RX, ZERO_RX, isRefusal, refusalOpeningPending, retryOpeningPending, responseRetryReason, looksLikePartialRefusal, deliveryIsThin, scrubText, judgeResp, REPAIR, WEAVE, DECOMPOSE_NUDGE, STARVE, STOP_HOOK, POST_TOOL_REMINDER, withRepair, maxAttemptsFor, FILE_LINK, inlineArtifacts, setArtifact, configureRetry, backoffDelay, retryAfterMs };

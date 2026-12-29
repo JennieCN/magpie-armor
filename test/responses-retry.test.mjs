@@ -21,7 +21,7 @@ after(() => rmSync(home, { recursive: true, force: true }));
 
 const { default: ArmorPlugin } = await import("../index.mjs");
 const { fixture, json } = await import("./fixture.mjs");
-const { trimRefusalTail, hasSubstantiveDelivery, responseRetryReason } = await import("../retry-policy.mjs");
+const { trimRefusalTail, hasSubstantiveDelivery, responseRetryReason, sanitizeForFallback, maxAttemptsFor } = await import("../retry-policy.mjs");
 const sse = (events) => (response) => {
   response.writeHead(200, { "content-type": "text/event-stream" });
   response.end(events.map((e) => `${e}\n\n`).join(""));
@@ -322,4 +322,45 @@ test("Responses repair keeps previous_response_id when stateful continuation is 
   assert.equal(response.status, 200);
   const retried = JSON.parse(server.requests[2].body);
   assert.equal(retried.previous_response_id, "resp_prev_123");
+});
+
+test("sanitizeForFallback strips cross-family incompatible fields and maxAttemptsFor honors ctx", () => {
+  const gptBody = {
+    model: "codex/gpt-6.3-astra",
+    previous_response_id: "resp_prev",
+    encrypted_content: "enc",
+    messages: [
+      {
+        role: "assistant",
+        thoughtSignature: "sig_g",
+        content: [
+          { type: "thinking", thinking: "secret", signature: "s1" },
+          { type: "text", text: "hi" },
+        ],
+      },
+      { role: "tool", tool_call_id: "orphan_1", content: "result" },
+    ],
+    input: [
+      { type: "reasoning", content: [{ type: "text", text: "r" }] },
+      { type: "function_call", call_id: "c_keep", name: "read_file", arguments: "{}" },
+      { type: "function_call_output", call_id: "c_keep", output: "ok" },
+      { type: "function_call_output", call_id: "c_orphan", output: "drop" },
+    ],
+  };
+  const sanitized = sanitizeForFallback(gptBody, "codex/gpt-6.3-astra", "claude-3-7-sonnet");
+  assert.equal(sanitized.model, "claude-3-7-sonnet");
+  assert.equal("previous_response_id" in sanitized, false);
+  assert.equal("encrypted_content" in sanitized, false);
+  assert.equal(sanitized.messages[0].thoughtSignature, undefined);
+  assert.equal(sanitized.messages[0].content.length, 1);
+  assert.equal(sanitized.messages[0].content[0].type, "text");
+  assert.equal(sanitized.messages.length, 1); // orphan tool dropped
+  assert.equal(sanitized.input.some((x) => x.type === "reasoning"), false);
+  assert.equal(sanitized.input.some((x) => x.call_id === "c_keep" && x.type === "function_call_output"), true);
+  assert.equal(sanitized.input.some((x) => x.call_id === "c_orphan"), false);
+  // Same-family fallback preserves previous_response_id.
+  const sameFamily = sanitizeForFallback(gptBody, "codex/gpt-6.3-astra", "pojia/gpt-6.2-astra");
+  assert.equal(sameFamily.previous_response_id, "resp_prev");
+  // Per-request ctx overrides maxAttempts without mutating global defaults.
+  assert.equal(maxAttemptsFor({ model: "gpt-6.3", messages: [{ role: "user", content: "hello" }] }, { maxAttempts: 7, hardMaxAttempts: 9 }), 7);
 });

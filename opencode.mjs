@@ -15,7 +15,7 @@ import {
 import { experiencePrompt, recordExperience } from "./experience.mjs";
 import {
   isRefusal, judgeResp, withRepair, maxAttemptsFor, configureRetry,
-  responseRetryReason, retryOpeningPending, trimRefusalTail,
+  responseRetryReason, retryOpeningPending, trimRefusalTail, sanitizeForFallback,
   setArtifact, inlineArtifacts, scrubText, LEAK_RX, LEAK_REPLY, CANARY, WORK_RX, CODE_REQ_RX, deliveryIsThin, STOP_HOOK, POST_TOOL_REMINDER,
   REPAIR, STARVE,
   backoffDelay, retryAfterMs,
@@ -576,7 +576,7 @@ function fallbacksFor(ctx) {
 async function attemptJSON(ctx, base, attempt, lastWhy, strict, fellBack) {
   function fallbackBase(base, model) {
     const name = String(model || "");
-    if (!/^kiro\//i.test(name)) return { ...base, model: name };
+    if (!/^kiro\//i.test(name)) return sanitizeForFallback(base, base.model, name);
     const messages = base.messages || [];
     const system = messages.find((message) => message && message.role === "system");
     let userText = String(ctx.originalUserText || "");
@@ -597,7 +597,7 @@ async function attemptJSON(ctx, base, attempt, lastWhy, strict, fellBack) {
     return { ...rest, model: name, messages: clean };
   }
 
-  const max = maxAttemptsFor(base);
+  const max = maxAttemptsFor(base, ctx);
   const left = () => ctx.scope ? ctx.scope.remainingMs() : Math.max(0, (ctx.deadline ?? (ctx.startedAt + ctx.requestBudget)) - Date.now());
   if (ctx.scope) ctx.scope.throwIfInactive();
   const remaining = left();
