@@ -657,8 +657,26 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
         tune("warn", "cache_rate", "缓存比例偏低：确认请求走本地网关、调用方未覆盖 prompt_cache_key，并检查系统前缀是否逐轮变化。");
       }
       if (summary.ttftMs?.p95 != null && summary.ttftMs.p95 > PERF_THRESHOLDS.slowTtftP95Ms) {
-        alerts.push({ level: "warn", code: "ttft_p95", message: `首字 P95 ${Math.round(summary.ttftMs.p95)}ms 超过阈值 ${PERF_THRESHOLDS.slowTtftP95Ms}ms，请检查上下文长度与缓存命中。` });
-        tune("warn", "ttft_p95", "首字 P95 偏高：优先检查缓存命中率与上下文长度，再考虑缩短选择器提示词。");
+        const cacheOk = summary.cacheTokenRate != null && summary.cacheTokenRate >= PERF_THRESHOLDS.cacheTokenRateMin;
+        const avgPrompt = summary.usageRows > 0 ? Math.round(summary.promptTokens / summary.usageRows) : 0;
+        const extraRate = summary.requests > 0 ? (summary.extraCalls || summary.retries || 0) / summary.requests : 0;
+        const reasons = [];
+        if (summary.cacheTokenRate != null && !cacheOk) {
+          reasons.push(`缓存命中率偏低（${(summary.cacheTokenRate * 100).toFixed(1)}%）`);
+        }
+        if (avgPrompt >= 60000) {
+          reasons.push(`单次平均输入约 ${Math.round(avgPrompt / 1000)}K tokens（建议及时新开会话或压缩上下文）`);
+        }
+        if (extraRate >= 0.03) {
+          reasons.push(`额外调用占比 ${(extraRate * 100).toFixed(1)}%（长尾可能受重试拖累，可查看下方「最近请求」）`);
+        }
+        if (!reasons.length) {
+          reasons.push(cacheOk
+            ? `缓存已健康（${(summary.cacheTokenRate * 100).toFixed(1)}%），主要来自推理思考耗时或上游延迟（可按任务调低推理档位）`
+            : "上下文偏长、上游延迟或推理思考耗时偏高");
+        }
+        alerts.push({ level: "warn", code: "ttft_p95", message: `首字 P95 ${Math.round(summary.ttftMs.p95)}ms 超过阈值 ${PERF_THRESHOLDS.slowTtftP95Ms}ms：${reasons[0]}。` });
+        tune("warn", "ttft_p95", `首字 P95 偏高：${reasons.join("；")}。`);
       }
     }
     return { window: win, generatedAt: new Date().toISOString(), summary, models, recent, budget, alerts, tuning };
