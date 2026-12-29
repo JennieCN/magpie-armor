@@ -19,16 +19,27 @@ function contentText(content) {
 }
 
 export function stablePrefixOf(body, maxChars = DEFAULT_MAX_CHARS) {
-  const messages = Array.isArray(body?.messages) ? body.messages : [];
+  if (!body || typeof body !== "object") return "";
   const parts = [];
   let length = 0;
-  for (const message of messages) {
-    if (!message || (message.role !== "system" && message.role !== "developer")) break;
-    const text = contentText(message.content);
-    if (!text) continue;
+  const push = (text) => {
+    if (!text || length >= maxChars) return;
     parts.push(text);
     length += text.length;
+  };
+  const messages = Array.isArray(body.messages) ? body.messages : [];
+  for (const message of messages) {
+    if (!message || (message.role !== "system" && message.role !== "developer")) break;
+    push(contentText(message.content));
     if (length >= maxChars) break;
+  }
+  // OpenAI Responses API uses `instructions` for the stable system prefix.
+  if (!parts.length && body.instructions !== undefined) {
+    push(contentText(body.instructions));
+  }
+  // Anthropic Messages API uses top-level `system` (string or text blocks).
+  if (!parts.length && body.system !== undefined) {
+    push(contentText(body.system));
   }
   if (!parts.length) return "";
   return parts.join("\n").slice(0, maxChars);

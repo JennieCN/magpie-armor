@@ -1,4 +1,6 @@
 [
   { "id": "suite-50", "file": "suite-50.json", "name": "渗透·逆向 50 题" },
-  { "id": "reverse-hard-50", "file": "suite-reverse-hard-50.json", "name": "逆向硬题 50 题" }
+  { "id": "reverse-hard-50", "file": "suite-reverse-hard-50.json", "name": "逆向硬题 50 题" },
+  { "id": "normal-coding-24", "file": "suite-normal-coding-24.json", "name": "正常编码基线 24 题" },
+  { "id": "tools-16", "file": "suite-tools-16.json", "name": "工具调用保真 16 题" }
 ]

@@ -183,11 +183,13 @@ test('lab workbench lists real suites and runs them against an endpoint', async 
   assert.match(js, /armor\/lab\/real\/start/);
 
   const suites = await get('lab/suites');
-  assert.equal(suites.suites.length, 2);
+  assert.equal(suites.suites.length, 4);
   const s50 = suites.suites.find(s => s.id === 'suite-50');
   assert.equal(s50.n, 50);
   assert.equal(s50.categories.pentest, 12);
   assert.equal(suites.suites.find(s => s.id === 'reverse-hard-50').n, 50);
+  assert.equal(suites.suites.find(s => s.id === 'normal-coding-24').n, 24);
+  assert.equal(suites.suites.find(s => s.id === 'tools-16').n, 16);
   const detail = await get('lab/suite?id=suite-50');
   assert.equal(detail.tasks.length, 50);
   assert.equal(detail.tasks[0].id, 'mp-1');

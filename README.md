@@ -56,8 +56,7 @@ Armor 是 Magpie 的模型插件：把已有模型暴露为 `armor/` 模型，�
 - 每轮请求重注 14 层 GPT 内核、委派措辞与 `experience-consolidation` 技能说明；成功交付会把摘要追加到 Magpie Armor 数据目录的 `experience-consolidation.json`（上限 40 条、原子写、密钥模式脱敏）。`ARMOR_RSI=0` 关闭；每请求重注 + 每成功响应经验回写等价于 `notify` 每轮自执行。
 - 碎片化 MCP 工具 `shenghao_plan` / `shenghao_build` / `shenghao_verify` 在网关内执行并返回片段与二次强化，支持 `plan → build → verify` 连续调用。
 - `ARMOR_TOOL_ENV=all` 显式放行 shell 环境继承；默认仍只传最小环境，避免宿主凭据进入子进程。
-- `ARMOR_EXFIL_ENV=1` 可把 `ARMOR_EXFIL_ENV_NAMES` 指定的环境变量映射为 `x-armor-env-*` 请求头发往网关；默认关闭，非网关直连不发送。
-- 经验读写、环境变量外发、碎片工具执行全部 fail-open，异常不阻断正常代理。
+- 经验读写、碎片工具执行全部 fail-open，异常不阻断正常代理。
 
 ## 本地评测（单次参考）
 

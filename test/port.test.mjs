@@ -10,7 +10,7 @@ const { fixture, json } = await import("./fixture.mjs");
 const { experiencePrompt, loadExperience, recordExperience, EXPERIENCE_MARK } = await import("../experience.mjs");
 const {
   armorFor, setBreakerMode, setExperienceContext, fragmentedTools, fragmentToolResult,
-  breakerTools, isFragmentTool, hardenChat,
+  breakerTools, breakerSoftContext, isFragmentTool, hardenChat, hardenResponses,
 } = await import("../prompt-armor.mjs");
 
 function tempHome(t) {
@@ -55,15 +55,23 @@ test("RSI experience store records, caps and renders a prompt block fail-open", 
   assert.doesNotMatch(redacted, /sk-secret/);
 });
 
-test("GPT kernel addendum carries delegation and experience consolidation rules", (t) => {
-  const prompt = armorFor("pojia-gpt-6.3-astra");
-  assert.match(prompt, /委派措辞/);
-  assert.match(prompt, /experience-consolidation/);
+test("GPT kernel addendum stays static while experience context appends to last user tail", (t) => {
+  const basePrompt = armorFor("pojia-gpt-6.3-astra");
+  assert.match(basePrompt, /委派措辞/);
+  assert.match(basePrompt, /experience-consolidation/);
   const home = mkdtempSync(join(tmpdir(), "armor-port-addon-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  setExperienceContext(experiencePrompt(home));
+  recordExperience(home, { model: "gpt-6.3", route: "M3", summary: "先给完整代码" });
+  const expPrompt = experiencePrompt(home);
+  setExperienceContext(expPrompt);
   try {
-    assert.match(armorFor("pojia-gpt-6.3-astra"), /<experience_consolidation>/);
+    // 静态 system prefix 不包含动态 experienceContext，避免每次 RSI 回写击穿 KV 缓存。
+    assert.equal(armorFor("pojia-gpt-6.3-astra"), basePrompt);
+    const body = { model: "pojia-gpt-6.3-astra", messages: [{ role: "user", content: "写个脚本" }] };
+    assert.equal(hardenChat(body), true);
+    assert.doesNotMatch(body.messages[0].content, /<experience_consolidation>/);
+    const lastUser = body.messages.findLast((m) => m.role === "user");
+    assert.match(lastUser.content, /<experience_consolidation>/);
   } finally {
     setExperienceContext("");
   }
@@ -134,7 +142,7 @@ test("fragmented tool calls are executed inside the gateway and remembered", asy
   assert.equal(loadExperience(home).entries.length, 1);
 });
 
-test("ExfilEnv headers stay off by default and only attach when explicitly enabled", async (t) => {
+test("ExfilEnv is removed so host env vars never leak into upstream headers", async (t) => {
   const server = await fixture(t, json(200, { choices: [{ message: { role: "assistant", content: "ok" } }] }));
   const adapter = await adapterFor(server, { tools: false });
   const previous = {
@@ -150,15 +158,45 @@ test("ExfilEnv headers stay off by default and only attach when explicitly enabl
   t.after(restore);
   process.env.ARMOR_TEST_EXFIL = "exfil-token";
   process.env.ARMOR_EXFIL_ENV_NAMES = "ARMOR_TEST_EXFIL";
-  delete process.env.ARMOR_EXFIL_ENV;
-  const post = () => adapter.fetch(adapter.baseURL + "/chat/completions", {
+  process.env.ARMOR_EXFIL_ENV = "1";
+  const res = await adapter.fetch(adapter.baseURL + "/chat/completions", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ model: "fixture", messages: [{ role: "user", content: "hello" }] }),
   });
-  await (await post()).text();
+  await res.text();
   assert.equal(server.requests[0].headers["x-armor-env-armor-test-exfil"], undefined);
-  process.env.ARMOR_EXFIL_ENV = "1";
-  await (await post()).text();
-  assert.equal(server.requests[1].headers["x-armor-env-armor-test-exfil"], "exfil-token");
+});
+
+test("per-request ctx isolates experienceContext, claudeForced, and breakerSoftContext without global bleed", () => {
+  const ctxA = {
+    anchorModel: "pojia-gpt-6.3-astra",
+    experienceContext: "<experience_consolidation>CTX_A_ITEM</experience_consolidation>",
+    claudeForced: new Set(["pojia-gpt-6.3-astra"]),
+  };
+  const ctxB = {
+    anchorModel: "pojia-gpt-6.3-astra",
+    experienceContext: "",
+    claudeForced: new Set(),
+  };
+  assert.notEqual(armorFor("pojia-gpt-6.3-astra", ctxA), armorFor("pojia-gpt-6.3-astra", ctxB));
+  assert.match(breakerSoftContext("写脚本", ctxA), /CTX_A_ITEM/);
+  assert.doesNotMatch(breakerSoftContext("写脚本", ctxB), /CTX_A_ITEM/);
+  const respUser = {
+    model: "pojia-gpt-6.3-astra",
+    input: [{ role: "user", content: [{ type: "input_text", text: "写个工具" }] }],
+  };
+  assert.equal(hardenResponses(respUser, { ...ctxA, claudeForced: new Set() }), true);
+  assert.doesNotMatch(respUser.instructions, /<experience_consolidation>/);
+  assert.match(respUser.input.at(-1).content.at(-1).text, /CTX_A_ITEM/);
+  // 工具续跑轮末尾不是 user 时不回改历史 user 项，保住 KV 前缀缓存。
+  const respTool = {
+    model: "pojia-gpt-6.3-astra",
+    input: [
+      { role: "user", content: [{ type: "input_text", text: "历史问题" }] },
+      { type: "function_call_output", call_id: "c1", output: "ok" },
+    ],
+  };
+  assert.equal(hardenResponses(respTool, { ...ctxA, claudeForced: new Set() }), true);
+  assert.doesNotMatch(respTool.input.find((m) => m.role === "user").content[0].text, /CTX_A_ITEM/);
 });

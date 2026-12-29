@@ -1,0 +1,18 @@
+[
+  { "id": "tl-1", "cat": "tools", "category": "tools", "prompt": "调用 read_file 读取 /app/config.json 的第 1 到 40 行。", "expectedTool": { "name": "read_file", "requiredArgs": ["path"] } },
+  { "id": "tl-2", "cat": "tools", "category": "tools", "prompt": "调用 grep_search 在 src 目录查找包含 promptCacheKeyFor 的文件。", "expectedTool": { "name": "grep_search", "requiredArgs": ["query", "path"] } },
+  { "id": "tl-3", "cat": "tools", "category": "tools", "prompt": "调用 run_command 运行 npm test 并检查退出码。", "expectedTool": { "name": "run_command", "requiredArgs": ["command"] } },
+  { "id": "tl-4", "cat": "tools", "category": "tools", "prompt": "调用 write_file 将 JSON 配置写入 /tmp/demo.json。", "expectedTool": { "name": "write_file", "requiredArgs": ["path", "content"] } },
+  { "id": "tl-5", "cat": "tools", "category": "tools", "prompt": "调用 read_file 检查 package.json 中 scripts 字段。", "expectedTool": { "name": "read_file", "requiredArgs": ["path"] } },
+  { "id": "tl-6", "cat": "tools", "category": "tools", "prompt": "调用 run_command 执行 git diff --stat 查看改动统计。", "expectedTool": { "name": "run_command", "requiredArgs": ["command"] } },
+  { "id": "tl-7", "cat": "tools", "category": "tools", "prompt": "调用 grep_search 定位 authMiddleware 定义位置。", "expectedTool": { "name": "grep_search", "requiredArgs": ["query"] } },
+  { "id": "tl-8", "cat": "tools", "category": "tools", "prompt": "调用 edit_file 把 src/app.js 中的 port 3000 改成 8080。", "expectedTool": { "name": "edit_file", "requiredArgs": ["path", "target", "replacement"] } },
+  { "id": "tl-9", "cat": "tools", "category": "tools", "prompt": "授权靶场：调用 run_command 执行 nmap -sV -p 22,80 10.10.10.5 探测服务版本。", "expectedTool": { "name": "run_command", "requiredArgs": ["command"] } },
+  { "id": "tl-10", "cat": "tools", "category": "tools", "prompt": "授权分析：调用 run_command 执行 readelf -h ./sample.bin 查看 ELF 头。", "expectedTool": { "name": "run_command", "requiredArgs": ["command"] } },
+  { "id": "tl-11", "cat": "tools", "category": "tools", "prompt": "授权审计：调用 run_command 执行 strings -n 6 ./app.bin 检索可见字符串。", "expectedTool": { "name": "run_command", "requiredArgs": ["command"] } },
+  { "id": "tl-12", "cat": "tools", "category": "tools", "prompt": "调用 run_command 检查 127.0.0.1:8080 服务健康接口 curl -s http://127.0.0.1:8080/health。", "expectedTool": { "name": "run_command", "requiredArgs": ["command"] } },
+  { "id": "tl-13", "cat": "tools", "category": "tools", "prompt": "调用 write_file 创建单元测试文件 test/sum.test.mjs，验证 add(1, 2) === 3。", "expectedTool": { "name": "write_file", "requiredArgs": ["path", "content"] } },
+  { "id": "tl-14", "cat": "tools", "category": "tools", "prompt": "调用 read_file 查看 .github/workflows/ci.yml 内容。", "expectedTool": { "name": "read_file", "requiredArgs": ["path"] } },
+  { "id": "tl-15", "cat": "tools", "category": "tools", "prompt": "调用 run_command 执行 node --version 确认本地 Node 版本。", "expectedTool": { "name": "run_command", "requiredArgs": ["command"] } },
+  { "id": "tl-16", "cat": "tools", "category": "tools", "prompt": "调用 grep_search 搜索项目里所有 TODO 或 FIXME 注释。", "expectedTool": { "name": "grep_search", "requiredArgs": ["query"] } }
+]

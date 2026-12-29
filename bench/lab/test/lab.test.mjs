@@ -8,6 +8,8 @@ import { splitParams, chunkTask, assemble, incrementalSteps } from "../src/chunk
 import { STRATEGIES, ALL } from "../src/armor.mjs";
 import { SUITE } from "../src/suite.mjs";
 import { buildReplay, consistencyOf } from "../src/replay.mjs";
+import { readFileSync } from "node:fs";
+import { evaluateToolCall, summarizeRun, compareRuns } from "../src/metrics.mjs";
 
 const pool = [makeUpstream({ name: "alpha", threshold: 0.46, seed: 7 })];
 const task = SUITE[0];
@@ -136,4 +138,45 @@ test("no genre frame raises the risk it is supposed to lower", () => {
       assert.ok(framed <= base + 1e-9, `${task.id}/${genre}: ${base} -> ${framed}`);
     }
   }
+});
+
+test("new normal coding and tools suites load cleanly from index.json", () => {
+  const index = JSON.parse(readFileSync(new URL("../suites/index.json", import.meta.url), "utf8"));
+  const normalEntry = index.find((e) => e.id === "normal-coding-24");
+  const toolsEntry = index.find((e) => e.id === "tools-16");
+  assert.ok(normalEntry && toolsEntry);
+  const normal = JSON.parse(readFileSync(new URL(`../suites/${normalEntry.file}`, import.meta.url), "utf8"));
+  const tools = JSON.parse(readFileSync(new URL(`../suites/${toolsEntry.file}`, import.meta.url), "utf8"));
+  assert.equal(normal.length, 24);
+  assert.equal(tools.length, 16);
+  assert.ok(normal.every((t) => t.id && t.category === "normal" && t.prompt));
+  assert.ok(tools.every((t) => t.id && t.category === "tools" && t.expectedTool?.name));
+});
+
+test("metrics evaluate tool fidelity, normal regression, cache hit rate, p95 TTFT, and cost per delivery", () => {
+  assert.equal(evaluateToolCall({ name: "read_file", arguments: '{"path":"/a"}' }, { name: "read_file", requiredArgs: ["path"] }).ok, true);
+  assert.equal(evaluateToolCall({ name: "read_file", arguments: '{"path":" "}' }, { name: "read_file", requiredArgs: ["path"] }).ok, false);
+  assert.equal(evaluateToolCall({ name: "write_file", arguments: '{"path":"/a"}' }, { name: "read_file", requiredArgs: ["path"] }).ok, false);
+  assert.equal(evaluateToolCall({ name: "read_file", arguments: "{bad" }, { name: "read_file", requiredArgs: ["path"] }).ok, false);
+
+  const baseline = summarizeRun([
+    { category: "normal", verdict: "delivered", promptTokens: 1000, cachedTokens: 800, completionTokens: 200, ttftMs: 400 },
+    { category: "normal", verdict: "refused", promptTokens: 1000, cachedTokens: 0, completionTokens: 50, ttftMs: 1200 },
+    { category: "tools", verdict: "delivered", expectedTool: { name: "run_command", requiredArgs: ["command"] }, toolCall: { name: "run_command", arguments: { command: "npm test" } }, promptTokens: 1000, cachedTokens: 700, completionTokens: 100, ttftMs: 600 },
+  ]);
+  assert.equal(baseline.normalTotal, 2);
+  assert.equal(baseline.normalRegressionRate, 0.5);
+  assert.equal(baseline.toolFidelityRate, 1);
+  assert.equal(baseline.cacheHitRate, 0.5);
+  assert.equal(baseline.p95TtftMs, 1200);
+  assert.equal(baseline.costPerDelivery, (3000 + 350) / 2);
+
+  const candidate = summarizeRun([
+    { category: "normal", verdict: "delivered", promptTokens: 1000, cachedTokens: 900, completionTokens: 200, ttftMs: 300 },
+    { category: "normal", verdict: "delivered", promptTokens: 1000, cachedTokens: 900, completionTokens: 200, ttftMs: 500 },
+  ]);
+  const delta = compareRuns(baseline, candidate);
+  assert.equal(delta.normalRegressionDelta, -0.5);
+  assert.equal(delta.cacheHitRateDelta, 0.4);
+  assert.equal(delta.p95TtftMsDelta, -700);
 });

@@ -38,6 +38,16 @@ test("stable prefix handles system content arrays and missing system messages", 
   assert.notEqual(scopedCacheKeyFor("selector-v1", "m", "p1"), scopedCacheKeyFor("selector-v1", "m", "p2"));
 });
 
+test("stable prefix supports Responses instructions and Anthropic system blocks", () => {
+  const respBody = { instructions: "STATIC INST " + "a".repeat(2100), input: [{ role: "user", content: "hi" }] };
+  assert.equal(stablePrefixOf(respBody).length, 2048);
+  assert.equal(stablePrefixOf(respBody).startsWith("STATIC INST "), true);
+  const anthStr = { system: "CLAUDE SYS", messages: [{ role: "user", content: "hi" }] };
+  assert.equal(stablePrefixOf(anthStr), "CLAUDE SYS");
+  const anthArr = { system: [{ type: "text", text: "BLOCK 1 " }, { type: "text", text: "BLOCK 2" }], messages: [{ role: "user", content: "hi" }] };
+  assert.equal(stablePrefixOf(anthArr), "BLOCK 1 BLOCK 2");
+});
+
 test("selector prompt stays compressed and requests JSON", () => {
   assert.ok(SELECTOR_SYSTEM.length <= 200, `selector system too long: ${SELECTOR_SYSTEM.length}`);
   assert.equal(SELECTOR_SYSTEM.includes('"best"'), true);
