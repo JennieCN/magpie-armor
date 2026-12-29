@@ -23,6 +23,11 @@ import {
 import { normalizeRequest } from "./normalize.mjs";
 import { dayKey } from "./privacy.mjs";
 import { promptCacheKeyFor, scopedCacheKeyFor } from "./prefix-cache.mjs";
+import { createRatePacer } from "./rate-pacer.mjs";
+
+const freeRatePacer = createRatePacer({
+  minIntervalMs: Number(process.env.ARMOR_PACE_INTERVAL_MS || 3000),
+});
 import { SELECTOR_SYSTEM, clipCandidate, isControlReminder } from "./request-utils.mjs";
 import { normalizeConfig } from "./config-schema.mjs";
 import { usageFileOf, readUsage, seedUsage, recordUsage, usageFromRows } from "./usage-ledger.mjs";
@@ -115,16 +120,36 @@ async function filterModels(response, rules) {
   });
 }
 
+function pacedModelFromBody(body) {
+  if (typeof body !== "string" || !body.includes("swe-2")) return "";
+  try {
+    const parsed = JSON.parse(body);
+    const model = String(parsed?.model || "");
+    return freeRatePacer.matches(model) ? model : "";
+  } catch {
+    return "";
+  }
+}
+
 async function fetchAttempt(input, init, timeoutMs) {
   const deadline = new AbortController();
   const signal = init.signal ? AbortSignal.any([init.signal, deadline.signal]) : deadline.signal;
+  const pacedModel = pacedModelFromBody(init.body);
+  const release = pacedModel ? await freeRatePacer.acquire(pacedModel, signal) : null;
   const timer = setTimeout(() => {
     deadline.abort(new DOMException("Upstream response headers timed out", "TimeoutError"));
   }, timeoutMs);
   try {
-    return await fetch(input, { ...init, signal });
+    const response = await fetch(input, { ...init, signal });
+    if (pacedModel && response.status === 429) {
+      let bodyText = "";
+      try { bodyText = await response.clone().text(); } catch { }
+      freeRatePacer.noteRateLimit(pacedModel, bodyText, response.headers.get("retry-after") || "");
+    }
+    return response;
   } finally {
     clearTimeout(timer);
+    if (release) release();
   }
 }
 
