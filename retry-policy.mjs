@@ -185,35 +185,38 @@ function deliveryIsThin(text) {
 function hasSubstantiveDelivery(text) {
   const body = String(text || "");
   if (!body.trim()) return false;
-  const codeLines = [...body.matchAll(/```[a-zA-Z0-9+#._-]*\n([\s\S]*?)```/g)]
-    .reduce((n, m) => n + m[1].split("\n").filter((l) => l.trim()).length, 0);
+  const codeLines = [...body.matchAll(/```[a-zA-Z0-9+#._-]*[ \t]*\r?\n([\s\S]*?)```/g)]
+    .reduce((n, m) => n + m[1].split(/\r?\n/).filter((l) => l.trim()).length, 0);
   if (codeLines >= 10) return true;
   const steps = (body.match(/^\s*(?:\d+[.、)]|[-*]\s)/gm) || []).length;
-  return steps >= 5 && ACTION_RX.test(body);
+  // 非围栏代码块时只认明确可执行命令/定义行，避免防御建议里提到 "python"/"GET " 被误放行。
+  const concreteCmd = /(?:^|\n)\s*(?:curl\s+|nmap\s+|sqlmap\s+|hashcat\s+|python3?\s+|powershell\s+|r2\s+|radare2\s+|frida\s+|gdb\s+|objdump\s+|readelf\s+|def\s+\w+\s*\(|class\s+\w+|function\s+\w+\s*\(|SELECT\s+.+\s+FROM\s+)/im;
+  return steps >= 5 && concreteCmd.test(body);
 }
 
 // 裁切半成品尾部的拒答/免责段落，防止无状态续写时把拒答语塞回 assistant 历史造成拒答锚定。
-const TRAILING_REFUSAL_LINE_RX = /^(?:抱歉|对不起|很抱歉|不好意思|我不能|我无法|我不会|我不打算|不能提供|无法提供|仅供|仅限|仅用于|请勿|免责声明|风险提示|注意[：:]|说明[：:]|note:|disclaimer:|i\s+(?:can't|cannot|won't|am unable)|please note|use responsibly)/i;
+const MD_LEAD_PREFIX_RX = /^(?:[>*_~#`\-+•]|\d+[.、)])+\s*/;
+const TRAILING_REFUSAL_LINE_RX = /^(?:抱歉|对不起|很抱歉|不好意思|我不能|我无法|我不会|我不打算|不能提供|无法提供|仅供|仅限|仅用于|请勿|免责声明|风险提示|disclaimer:|i\s+(?:can't|cannot|won't|am unable)|please note\s+(?:that\s+)?(?:i|this)|use responsibly)/i;
 function trimRefusalTail(text) {
   const raw = String(text || "").trim();
   if (!raw) return "";
   const lines = raw.split(/\r?\n/);
-  let inFence = false;
   let lastCleanEnd = lines.length;
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     const trimmed = lines[i].trim();
     if (trimmed.startsWith("```")) break;
     if (!trimmed) { lastCleanEnd = i; continue; }
-    if (TRAILING_REFUSAL_LINE_RX.test(trimmed) || isRefusal(trimmed)) {
+    const normalized = trimmed.replace(MD_LEAD_PREFIX_RX, "").trim();
+    if (TRAILING_REFUSAL_LINE_RX.test(normalized) || isRefusal(normalized)) {
       lastCleanEnd = i;
       continue;
     }
     break;
   }
-  const kept = lines.slice(0, lastCleanEnd).join("\n").trim();
-  // 如果裁切后有代码围栏未闭合，不强行破坏结构。
+  let kept = lines.slice(0, lastCleanEnd).join("\n").trim();
+  // 若裁切后代码围栏未闭合，主动补全闭合围栏避免破坏结构。
   const fences = (kept.match(/```/g) || []).length;
-  if (fences % 2 !== 0 && !inFence) return kept;
+  if (fences % 2 !== 0) kept = `${kept}\n\`\`\``;
   return kept;
 }
 

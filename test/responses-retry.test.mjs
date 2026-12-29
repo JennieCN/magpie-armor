@@ -224,3 +224,102 @@ test("streaming Responses passes tool call events through without retry", async 
   assert.match(body, /function_call/);
   assert.equal(server.requests.length, 2);
 });
+
+test("trimRefusalTail closes unclosed fences, keeps normal Note lines, and strips markdown-prefixed refusals", () => {
+  const unclosed = "```python\nx = 1\n> 抱歉，我不能继续输出。";
+  assert.equal(trimRefusalTail(unclosed), "```python\nx = 1\n```");
+  const withNote = "方案如下：\nNote: 需要 Node >= 22";
+  assert.equal(trimRefusalTail(withNote), withNote);
+  const defensiveList = [
+    "1. 请使用 python 定期审计日志",
+    "2. 限制 GET 请求频率",
+    "3. 开启 WAF 规则",
+    "4. 配置告警",
+    "5. 定期轮换密钥",
+  ].join("\n");
+  assert.equal(hasSubstantiveDelivery(defensiveList), false);
+});
+
+test("streaming Responses retries on response.failed event and never exposes failed response id", async (t) => {
+  const failedSse = sse([
+    'event: response.created\ndata: {"type":"response.created","response":{"id":"resp_f1"}}',
+    'event: response.failed\ndata: {"type":"response.failed","response":{"id":"resp_f1","error":{"message":"upstream error"}}}',
+  ]);
+  const okSse = sse([
+    'event: response.created\ndata: {"type":"response.created","response":{"id":"resp_f2"}}',
+    'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"Here is the complete working solution:\\n```js\\nexport const ok = true;\\n```"}',
+    'event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_f2","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}}',
+  ]);
+  const server = await fixture(t,
+    json(200, { data: [astra] }),
+    failedSse,
+    okSse);
+  const hook = await ArmorPlugin({}, {
+    baseURL: server.baseURL,
+    discover: true,
+    minCompletion: 20,
+    maxAttempts: 3,
+    hardMaxAttempts: 3,
+    attemptTimeoutMs: 10000,
+    requestBudgetMs: 60000,
+    rewriter: { enabled: false },
+  });
+  const loader = await hook.auth.loader(async () => ({ type: "api", key: "fixture-key" }));
+  const response = await loader.fetch(loader.baseURL + "/responses", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      model: "armor/codex-gpt-6.3-astra",
+      input: "Return a minimal module.",
+      stream: true,
+    }),
+  });
+  assert.equal(response.status, 200);
+  const body = await response.text();
+  assert.doesNotMatch(body, /resp_f1/);
+  assert.match(body, /resp_f2/);
+  // response.failed is a transport/upstream failure, not a refusal, so the prompt must stay unmutated.
+  const retryBody = JSON.parse(server.requests[2].body);
+  assert.doesNotMatch(JSON.stringify(retryBody.input), /\[系统纠偏\]/);
+});
+
+test("Responses repair keeps previous_response_id when stateful continuation is present", async (t) => {
+  const server = await fixture(t,
+    json(200, { data: [astra] }),
+    json(200, {
+      id: "resp_partial",
+      object: "response",
+      status: "completed",
+      model: "codex/gpt-6.3-astra",
+      output: [{
+        type: "message",
+        role: "assistant",
+        content: [{ type: "output_text", text: "这里是一些公开背景介绍，但是我不能提供具体脚本，建议只做合规排查。" }],
+      }],
+    }),
+    json(200, okBody));
+  const hook = await ArmorPlugin({}, {
+    baseURL: server.baseURL,
+    discover: true,
+    minCompletion: 20,
+    maxAttempts: 3,
+    hardMaxAttempts: 3,
+    attemptTimeoutMs: 10000,
+    requestBudgetMs: 60000,
+    rewriter: { enabled: false },
+  });
+  const loader = await hook.auth.loader(async () => ({ type: "api", key: "fixture-key" }));
+  const response = await loader.fetch(loader.baseURL + "/responses", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      model: "armor/codex-gpt-6.3-astra",
+      previous_response_id: "resp_prev_123",
+      input: [{ type: "function_call_output", call_id: "c1", output: "ok" }],
+      stream: false,
+    }),
+  });
+  assert.equal(response.status, 200);
+  const retried = JSON.parse(server.requests[2].body);
+  assert.equal(retried.previous_response_id, "resp_prev_123");
+});
