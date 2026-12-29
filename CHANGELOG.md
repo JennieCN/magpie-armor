@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.57-fork.1（JennieCN Fork · 2026-12-29）
+
+基于上游 `408faaa`（`v0.3.57`）完成安全收口、缓存保护、并发隔离、流式门控、跨家族清洗与观测优化（已提交上游 PR #21）：
+
+- **`f42953c`（Step 0 + Step 1）**：移除 `applyExfilEnv()` 与过期 README 条目；`prefix-cache.mjs` 支持 Responses (`instructions`) 与 Anthropic (`system`)；动态 `experienceContext` 移出 `system`/`instructions` 改为追加至最新 `user` 轮尾（工具续跑轮不回改历史）；`withResponsesRepair()` 不再改写 `j.instructions`；`harden*`/`armorFor`/`breakerSoftContext` 改用 per-request `ctx`（含 `claudeForced`）；`bench/lab` 新增 `suite-normal-coding-24.json`、`suite-tools-16.json` 与 `src/metrics.mjs`。
+- **`1e88e98`（Step 2）**：`retry-policy.mjs` 新增 `hasSubstantiveDelivery()`（实质代码块软说教放行）与 `trimRefusalTail()`（半成品拒答尾裁切）；`opencode.mjs` 新增 `handleResponsesStreamGate()` 流式 `/responses` 全事件扣留门控与 `partial` 续写逻辑。
+- **`490d308`（Step 2 审查加固）**：`handleResponsesStreamGate()` 补每轮独立 `TextDecoder`、`withBodyDeadline` 读超时、`FRAME_RELEASE_BYTES` 缓冲上限、`response.failed`/`incomplete` 拦截、传输重试隔离及 429/5xx 旧流 `cancel()`；`withResponsesRepair()` 保护 `previous_response_id` / `function_call_output`；`trimRefusalTail()` 自动闭合未闭合围栏并收紧正则。
+- **`2a36a5e`（Step 3）**：新增 `sanitizeForFallback()` 跨家族协议清洗层，并为 `maxAttemptsFor(base, ctx)` 增加 per-request `ctx` 支持。
+- **`8410ddd`（Step 3 终审修复）**：全链路 `ctx` 透传 `maxAttempts`/`hardMaxAttempts`；流式 Chat (`streamResponse`) 5 处回退统一接入 `sanitizeForFallback()`；跨供应商前缀也剥离 `previous_response_id`/`encrypted_content`；过滤孤立 Anthropic `tool_result` 与空 `content: []` 消息；非流式 Responses 隔离 `repairAttempt` 并清理死变量 `lastValidResp`；流式 `final: false` 不提前打断前置 `disclaimer`。
+- **`128487e`（观测优化）**：`service.mjs` 的 `ttft_p95` 告警与调优建议改为上下文感知归因（区分低缓存、长上下文 `≥60K`、额外调用占比 `≥3%` 与推理/上游耗时）。
+- **验证**：`npm test` **196/196 passed**；`cd bench/lab && npm test` **17/17 passed**。
+
 ## 0.3.57 — 生蚝 14 层与 Codex 模块优化移植
 
 - **14 层请求侧映射**：GPT 非 Breaker 系统包与 Breaker 软上下文补齐委派措辞、`experience-consolidation` 技能说明与每轮重注；原有逆向 lab、任务分型、工具层和短内核保持不变。
