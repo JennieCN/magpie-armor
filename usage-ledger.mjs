@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { dayKey, timeMs } from "./privacy.mjs";
 
@@ -31,12 +31,30 @@ function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+const ledgerCache = new Map();
+
 function loadDays(file) {
+  let st;
+  try {
+    st = statSync(file);
+  } catch (error) {
+    ledgerCache.delete(file);
+    // 缺失时可以重建。其他读取错误返回 null，避免覆盖未能读取的账本。
+    if (error.code === "ENOENT") return {};
+    return null;
+  }
+  const cached = ledgerCache.get(file);
+  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size && cached.ino === st.ino) {
+    return cached.days;
+  }
   try {
     const ledger = JSON.parse(readFileSync(file, "utf8"));
-    if (ledger?.version === 1 && isRecord(ledger.days)) return ledger.days;
+    const days = ledger?.version === 1 && isRecord(ledger.days) ? ledger.days : {};
+    ledgerCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, ino: st.ino, days });
+    return days;
   } catch (error) {
-    // 缺失或损坏时可以重建。其他读取错误返回 null，避免覆盖未能读取的账本。
+    ledgerCache.delete(file);
+    // 损坏时可以重建。其他读取错误返回 null，避免覆盖未能读取的账本。
     if (error.code !== "ENOENT" && !(error instanceof SyntaxError)) return null;
   }
   return {};
@@ -58,14 +76,21 @@ export function readUsage(file, day = dayKey()) {
 }
 
 function saveEntry(file, days, day, tokens, requests, updatedAt) {
-  days[day] = { tokens, requests, updatedAt };
+  const nextDays = { ...days, [day]: { tokens, requests, updatedAt } };
   const temp = `${file}.${randomUUID()}.tmp`;
   try {
     mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(temp, JSON.stringify({ version: 1, days }), { mode: 0o600 });
+    writeFileSync(temp, JSON.stringify({ version: 1, days: nextDays }), { mode: 0o600 });
     renameSync(temp, file);
+    try {
+      const st = statSync(file);
+      ledgerCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, ino: st.ino, days: nextDays });
+    } catch {
+      ledgerCache.delete(file);
+    }
     return { day, tokens, requests, updatedAt };
   } catch {
+    ledgerCache.delete(file);
     // 记账失败不能中断请求，尽力清理临时文件后返回 null。
     try { unlinkSync(temp); } catch { /* 文件可能未创建 */ }
     return null;

@@ -463,11 +463,29 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
 
   // ---- 性能聚合 / 数据管理 / 健康检查 -------------------------------------
   const sizeOf = (file) => { try { return statSync(file).size; } catch { return 0; } };
+  const lineCountCache = new Map();
   const countLines = (file) => {
-    try { const text = readFileSync(file, "utf8"); return text ? text.trimEnd().split("\n").filter(Boolean).length : 0; }
-    catch { return 0; }
+    let st;
+    try { st = statSync(file); } catch { lineCountCache.delete(file); return 0; }
+    const cached = lineCountCache.get(file);
+    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached.count;
+    try {
+      const text = readFileSync(file, "utf8");
+      const count = text ? text.trimEnd().split("\n").filter(Boolean).length : 0;
+      lineCountCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, count });
+      return count;
+    } catch {
+      lineCountCache.delete(file);
+      return 0;
+    }
   };
+  let timingsCache = null;
   const readTimings = () => {
+    let st;
+    try { st = statSync(timingsFile); } catch { timingsCache = null; return []; }
+    if (timingsCache && timingsCache.mtimeMs === st.mtimeMs && timingsCache.size === st.size) {
+      return timingsCache.rows;
+    }
     const rows = [];
     try {
       const lines = readFileSync(timingsFile, "utf8").trimEnd().split("\n");
@@ -477,7 +495,10 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
           if (row && row.event === "stream_timing") rows.push(row);
         } catch { }
       }
-    } catch { }
+      timingsCache = { mtimeMs: st.mtimeMs, size: st.size, rows };
+    } catch {
+      timingsCache = null;
+    }
     return rows;
   };
   const round = (n, digits = 2) => Number.isFinite(n) ? Math.round(n * 10 ** digits) / 10 ** digits : null;
@@ -740,9 +761,20 @@ export function startArmorService({ home, port, providerId = "", fallbackModels 
     if (removed.timings > 0 && !writeTextSafe(timingsFile, keep.length ? keep.join("\n") + "\n" : "")) {
       throw new Error("write failed");
     }
+    if (removed.timings > 0) {
+      timingsCache = null;
+      lineCountCache.delete(timingsFile);
+    }
     return removed;
   };
-  const clearMetrics = () => writeTextSafe(timingsFile, "");
+  const clearMetrics = () => {
+    const ok = writeTextSafe(timingsFile, "");
+    if (ok) {
+      timingsCache = null;
+      lineCountCache.delete(timingsFile);
+    }
+    return ok;
+  };
   const buildHealth = () => {
     const info = readConfigInfo();
     const config = info.config;

@@ -222,8 +222,11 @@
       else if (uiRev !== state.uiRev) scheduleAutoReload();
     }
   }
-  async function requestJson(path, body) {
+  async function requestJson(path, body, timeoutMs = 0) {
     const options = { cache: 'no-store' };
+    if (timeoutMs > 0 && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+      options.signal = AbortSignal.timeout(timeoutMs);
+    }
     if (body === undefined) {
       options.headers = authHeaders();
     } else {
@@ -1085,6 +1088,7 @@
 
   async function loadPerf({ silent = false } = {}) {
     const perf = state.perf;
+    if (silent && perf.loading) return;
     const request = ++perf.request;
     if (perf.data?.window !== perf.window) perf.data = null;
     perf.loading = true;
@@ -1094,7 +1098,7 @@
     let data = perf.data;
     let error = '';
     try {
-      data = await requestJson('armor/state?view=perf&window=' + encodeURIComponent(perf.window));
+      data = await requestJson('armor/state?view=perf&window=' + encodeURIComponent(perf.window), undefined, silent ? 5000 : 0);
     } catch (cause) {
       error = '读取性能数据失败（' + cause.message + '）';
     }
@@ -1278,12 +1282,12 @@
   }
 
   async function syncConfig() {
-    if (state.configSyncBusy || !canSyncConfig()) return;
+    if (document.hidden || state.configSyncBusy || !canSyncConfig()) return;
     const revision = state.configRevision;
     const saveQueue = state.saveQueue;
     state.configSyncBusy = true;
     try {
-      const payload = await requestJson('armor/state?view=config');
+      const payload = await requestJson('armor/state?view=config', undefined, 5000);
       showConnection(true);
       // 日志写入发生在请求链路，页面停在日志页时也要自动刷新，避免必须重启 Magpie。
       if (document.visibilityState === 'visible') {
@@ -1635,8 +1639,13 @@
   }
   window.addEventListener('scroll', hideToggleTip, true);
   window.addEventListener('resize', hideToggleTip);
-  document.addEventListener('visibilitychange', syncConfig);
-  setInterval(syncConfig, 8000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) syncConfig();
+  });
+  setInterval(() => {
+    if (document.hidden) return;
+    syncConfig();
+  }, 8000);
 
   setActiveTab(new URLSearchParams(location.hash.slice(1)).get('view') || 'settings');
   fetchState(true);
